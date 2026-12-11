@@ -1,0 +1,373 @@
+# main.py - Program launcher for Guition ESP32-4848S040 (480x480 ST7701)
+# Runs on boot: connects WiFi, mounts SD, shows system info, launches /sd/*.py apps.
+#
+# Requires on device:
+#   - esp32_4848s040.py (display driver)
+#   - hw.py (shared hardware helpers)
+#   - wifi_key (file with "SSID:key")
+#   - microSD mounted at /sd containing .py app modules
+
+import gc
+import os
+import sys
+import time
+
+from machine import Pin, SoftI2C
+
+from esp32_4848s040 import DPI
+import hw
+
+# --- config ------------------------------------------------------------------
+SD_MOUNT = hw.SD_MOUNT
+BOARD_NAME = "Guition ESP32-4848S040C"
+MCU_NAME = "ESP32-S3 16MB/8MB PSRAM"
+
+# --- colors (RGB565) ---------------------------------------------------------
+rgb = hw.rgb
+BLACK = rgb(0, 0, 0)
+WHITE = rgb(255, 255, 255)
+GREEN = rgb(0, 220, 90)
+CYAN = rgb(0, 220, 220)
+YELLOW = rgb(255, 220, 0)
+GRAY = rgb(160, 160, 160)
+DARK = rgb(35, 35, 40)
+BLUE = rgb(70, 130, 255)
+RED = rgb(255, 80, 80)
+ORANGE = rgb(255, 170, 40)
+PANEL = rgb(20, 24, 34)
+BTN = rgb(40, 90, 170)
+BTN_BORDER = rgb(120, 180, 255)
+
+# --- system info -------------------------------------------------------------
+def fmt_bytes(n):
+    if n >= 1024 * 1024:
+        return "%.2f MB" % (n / (1024 * 1024))
+    if n >= 1024:
+        return "%.1f KB" % (n / 1024)
+    return str(n) + " B"
+
+
+def fs_info(path):
+    try:
+        s = os.statvfs(path)
+        bs = s[1] or s[0]
+        total = s[2] * bs
+        free = s[3] * bs
+        return total, free
+    except Exception:
+        return None, None
+
+
+def mem_info():
+    gc.collect()
+    free = gc.mem_free()
+    alloc = gc.mem_alloc() if hasattr(gc, "mem_alloc") else None
+    return free, alloc
+
+# --- UI helpers --------------------------------------------------------------
+def draw_button(fb, x, y, w, h, label, bg=BTN, border=BTN_BORDER, fg=WHITE):
+    fb.fill_rect(x, y, w, h, bg)
+    fb.rect(x, y, w, h, border)
+    fb.rect(x + 1, y + 1, w - 2, h - 2, border)
+    tx = x + max(0, (w - len(label) * 8) // 2)
+    ty = y + max(0, (h - 8) // 2)
+    fb.text(label, tx, ty, fg)
+
+
+def in_rect(x, y, rx, ry, rw, rh):
+    return rx <= x < rx + rw and ry <= y < ry + rh
+
+
+def center_text(fb, text, y, color):
+    x = max(0, (480 - len(text) * 8) // 2)
+    fb.text(text, x, y, color)
+
+# --- SD app discovery --------------------------------------------------------
+def read_pydoc_line(path):
+    """Return first short description from .py file (docstring/comment)."""
+    try:
+        with open(path) as f:
+            line1 = f.readline()
+            if not line1:
+                return ""
+            l1 = line1.strip()
+            # triple-quoted one-liner
+            for q in ('"""', "'''"):
+                if l1.startswith(q):
+                    rest = l1[3:]
+                    if rest.endswith(q) and len(rest) >= 3:
+                        return rest[:-3].strip()
+                    # read until closing quote
+                    parts = [rest]
+                    while True:
+                        line = f.readline()
+                        if not line:
+                            break
+                        s = line.rstrip("\n").rstrip("\r")
+                        if q in s:
+                            parts.append(s.split(q)[0])
+                            break
+                        parts.append(s.strip())
+                    return " ".join(p.strip() for p in parts if p.strip()).strip()
+            # comment line
+            if l1.startswith("#"):
+                return l1.lstrip("#").strip()
+            return l1[:60]
+    except Exception:
+        return ""
+    return ""
+
+
+def list_sd_programs():
+    programs = []
+    if not hw.sd_is_mounted():
+        return programs
+    try:
+        for ent in os.ilistdir(SD_MOUNT):
+            name = ent[0]
+            typ = ent[1] if len(ent) > 1 else 0
+            if typ == 0x4000:
+                continue
+            if not name.lower().endswith(".py"):
+                continue
+            path = SD_MOUNT + "/" + name
+            desc = read_pydoc_line(path) or name
+            programs.append({"name": name, "path": path, "desc": desc})
+    except Exception:
+        pass
+    # sort by filename
+    programs.sort(key=lambda p: p["name"].lower())
+    return programs
+
+# --- screens -----------------------------------------------------------------
+def draw_main_screen(d, fb, ip_text):
+    fb.fill(BLACK)
+    fb.rect(8, 8, 464, 464, CYAN)
+    fb.rect(10, 10, 460, 460, CYAN)
+    center_text(fb, "ESP32 LAUNCHER", 24, WHITE)
+    center_text(fb, BOARD_NAME, 44, GREEN)
+    fb.hline(30, 70, 420, DARK)
+
+    gc_free, gc_alloc = mem_info()
+    flash_total, flash_free = fs_info("/")
+    sd_total, sd_free = fs_info(SD_MOUNT) if hw.sd_is_mounted() else (None, None)
+
+    lines = [
+        ("Board:", MCU_NAME, YELLOW),
+        ("IP:", ip_text or "unknown", CYAN),
+        ("WiFi:", ("connected" if hw.wifi_is_connected() else "not connected"), WHITE),
+        ("Mem free:", fmt_bytes(gc_free), GREEN),
+        ("Mem used:", (fmt_bytes(gc_alloc) if gc_alloc is not None else "n/a"), WHITE),
+        ("Flash free:", (fmt_bytes(flash_free) if flash_free is not None else "n/a"), WHITE),
+        ("Flash size:", (fmt_bytes(flash_total) if flash_total is not None else "n/a"), WHITE),
+        ("SD card:", hw.sd_status_text(), ORANGE),
+        ("SD free:", (fmt_bytes(sd_free) if sd_free is not None else "n/a"), ORANGE),
+        ("SD size:", (fmt_bytes(sd_total) if sd_total is not None else "n/a"), ORANGE),
+    ]
+
+    y = 92
+    for label, value, color in lines:
+        fb.text(label, 36, y, GRAY)
+        fb.text(str(value), 170, y, color)
+        y += 28
+
+    # menu button
+    draw_button(fb, 140, 400, 200, 52, "OPEN MENU", BTN, BTN_BORDER, WHITE)
+    fb.text("Touch button to open /sd apps", 108, 370, GRAY)
+    d.show()
+    return (140, 400, 200, 52)
+
+
+def draw_menu_screen(d, fb, programs, page=0, per_page=5):
+    fb.fill(PANEL)
+    center_text(fb, "APP MENU (/sd)", 20, WHITE)
+    center_text(fb, "Select a Python app from SD card", 42, GRAY)
+    fb.hline(30, 64, 420, CYAN)
+
+    total = len(programs)
+    start = page * per_page
+    items = programs[start:start + per_page]
+    btns = []
+
+    if not hw.sd_is_mounted():
+        center_text(fb, "SD card not mounted", 160, RED)
+        center_text(fb, "Insert card and reset", 186, GRAY)
+    elif total == 0:
+        center_text(fb, "No .py apps found in /sd", 160, RED)
+        center_text(fb, "Copy .py files to SD card", 186, GRAY)
+    else:
+        y = 86
+        for i, app in enumerate(items):
+            idx = start + i
+            bh = 52
+            by = y + i * (bh + 10)
+            label = app["desc"][:34] or app["name"]
+            draw_button(fb, 30, by, 420, bh, label, rgb(35, 50, 75), rgb(90, 140, 220), WHITE)
+            fb.text(app["name"][:20], 38, by + 38, GRAY)
+            btns.append((30, by, 420, bh, idx))
+
+    # navigation/buttons
+    draw_button(fb, 30, 410, 120, 44, "BACK", rgb(60, 60, 70), GRAY, WHITE)
+    draw_button(fb, 180, 410, 120, 44, "REFRESH", rgb(40, 80, 60), rgb(90, 180, 120), WHITE)
+    draw_button(fb, 330, 410, 60, 44, "<", rgb(50, 50, 70), GRAY, WHITE)
+    draw_button(fb, 400, 410, 50, 44, ">", rgb(50, 50, 70), GRAY, WHITE)
+    d.show()
+    return btns, total
+
+
+def show_message(d, fb, title, lines, color=WHITE):
+    fb.fill(BLACK)
+    center_text(fb, title, 30, color)
+    y = 80
+    for line in lines[:14]:
+        fb.text(str(line)[:52], 24, y, WHITE)
+        y += 24
+    d.show()
+
+
+def run_program(d, fb, app):
+    show_message(d, fb, "RUNNING APP", [app["name"], "", app.get("desc", ""), "", "Please wait..."], GREEN)
+    path = app["path"]
+    try:
+        with open(path) as f:
+            code = f.read()
+        g = {
+            "__name__": "__main__",
+            "__file__": path,
+            "d": d,
+            "fb": fb,
+            "DPI": DPI,
+            "Pin": Pin,
+            "SoftI2C": SoftI2C,
+            "os": os,
+            "sys": sys,
+            "time": time,
+            "gc": gc,
+            "hw": hw,
+        }
+        exec(code, g)
+        return True, "Finished"
+    except Exception as e:
+        err_name = type(e).__name__
+        err_msg = ""
+        try:
+            err_msg = str(e)
+        except Exception:
+            err_msg = "error"
+        # Show detailed error on screen so failures are visible (not black screen).
+        try:
+            fb.fill(BLACK)
+            center_text(fb, "APP ERROR", 20, RED)
+            fb.text(app.get("name", "")[:52], 20, 50, YELLOW)
+            fb.text(err_name[:52], 20, 80, ORANGE)
+            y = 104
+            msg = err_msg
+            while msg and y < 420:
+                fb.text(msg[:52], 20, y, WHITE)
+                msg = msg[52:]
+                y += 20
+            fb.text("Touch to return to menu", 100, 450, GRAY)
+            d.show()
+            hw.touch_wait(timeout_ms=20000)
+        except Exception:
+            pass
+        return False, (err_name + ": " + err_msg)[:120]
+
+
+def menu_loop(d, fb):
+    page = 0
+    per_page = 5
+    programs = list_sd_programs()
+    while True:
+        btns, total = draw_menu_screen(d, fb, programs, page=page, per_page=per_page)
+        max_page = max(0, (total - 1) // per_page)
+        p = hw.touch_wait(timeout_ms=30000)
+        if p is None:
+            # refresh periodically
+            programs = list_sd_programs()
+            continue
+        x, y = p
+        # nav
+        if in_rect(x, y, 30, 410, 120, 44):
+            return  # back
+        if in_rect(x, y, 180, 410, 120, 44):
+            programs = list_sd_programs()
+            page = 0
+            continue
+        if in_rect(x, y, 330, 410, 60, 44):
+            page = max(0, page - 1)
+            continue
+        if in_rect(x, y, 400, 410, 50, 44):
+            page = min(max_page, page + 1)
+            continue
+        # app buttons
+        for (bx, by, bw, bh, idx) in btns:
+            if in_rect(x, y, bx, by, bw, bh):
+                if 0 <= idx < len(programs):
+                    ok, msg = run_program(d, fb, programs[idx])
+                    if ok:
+                        show_message(d, fb, "APP FINISHED", [programs[idx]["name"], "", msg, "", "Touch to return to menu"], GREEN)
+                        hw.touch_wait(timeout_ms=15000)
+                    # on error, run_program already showed details and waited for touch
+                    programs = list_sd_programs()
+                break
+
+
+def main():
+    # Connect WiFi before display init to avoid RGB/WiFi + SPI conflicts on boot.
+    ip_text = hw.wifi_connect()
+
+    d = DPI()
+    fb = d.fbuf
+    hw.touch_init()
+    hw.mount_sd()
+    draw_main_screen(d, fb, ip_text)
+
+    while True:
+        menu_btn = (140, 400, 200, 52)
+        p = hw.touch_wait(timeout_ms=500)
+        if p is None:
+            continue
+        x, y = p
+        if in_rect(x, y, *menu_btn):
+            menu_loop(d, fb)
+            try:
+                hw.mount_sd()
+            except Exception:
+                pass
+            ip_now = hw.wifi_ip()
+            if ip_now != "not connected":
+                ip_text = ip_now
+            draw_main_screen(d, fb, ip_text)
+
+
+try:
+    main()
+except KeyboardInterrupt:
+    pass
+except Exception as e:
+    try:
+        with open("launcher_error.log", "w") as f:
+            sys.print_exception(e, f)
+    except Exception:
+        pass
+    # Show boot/runtime error on screen instead of leaving black screen.
+    try:
+        from esp32_4848s040 import DPI as _DPI
+        _d = _DPI()
+        _fb = _d.fbuf
+        _fb.fill(0x0000)
+        _fb.text("Launcher error:", 10, 10, 0xF800)
+        en = type(e).__name__
+        em = str(e)
+        _fb.text(en[:52], 10, 30, 0xFD20)
+        y = 50
+        msg = em
+        while msg and y < 460:
+            _fb.text(msg[:52], 10, y, 0xFFFF)
+            msg = msg[52:]
+            y += 20
+        _d.show()
+    except Exception:
+        pass
+    raise
