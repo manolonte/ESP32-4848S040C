@@ -192,6 +192,22 @@ def wifi_connect(timeout_ms=10000, attempts=3, key_path=WIFI_KEY_PATH):
 def touch_init():
     global _i2c, _touch_addr
     try:
+        # Pre-init GPIOs so patched firmware can detach USB-JTAG from GPIO19/20,
+        # and give the GT911 a clean I2C bus state.
+        try:
+            scl = Pin(TOUCH_SCL, Pin.OUT, value=1)
+            sda = Pin(TOUCH_SDA, Pin.OUT, value=1)
+            time.sleep_ms(5)
+            sda.value(0)
+            time.sleep_ms(1)
+            scl.value(0)
+            time.sleep_ms(1)
+            scl.value(1)
+            time.sleep_ms(1)
+            sda.value(1)
+            time.sleep_ms(5)
+        except Exception:
+            pass
         _i2c = SoftI2C(scl=Pin(TOUCH_SCL), sda=Pin(TOUCH_SDA), freq=100000)
         devices = _i2c.scan()
         for addr in TOUCH_ADDRS:

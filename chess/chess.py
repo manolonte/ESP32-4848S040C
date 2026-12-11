@@ -163,21 +163,123 @@ def _headers(token):
         "User-Agent": "esp32-chess/1.0",
     }
 
-def api_post(token, path, data=None):
-    if requests is None:
-        raise RuntimeError("no requests module")
-    url = LICHESS_API + path
-    hdr = _headers(token)
-    hdr["Content-Type"] = "application/x-www-form-urlencoded"
-    r = requests.post(url, data=data, headers=hdr)
+
+def _read_http_response(sock):
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.read(512)
+        if not chunk:
+            break
+        buf += chunk
+        if len(buf) > 8192:
+            break
+    if b"\r\n\r\n" not in buf:
+        return 0, {}, buf.decode("utf-8", "ignore")
+    head, rest = buf.split(b"\r\n\r\n", 1)
+    lines = head.split(b"\r\n")
+    status = 0
+    if lines:
+        parts = lines[0].split(b" ", 2)
+        if len(parts) >= 2:
+            try:
+                status = int(parts[1])
+            except Exception:
+                status = 0
+    headers = {}
+    for line in lines[1:]:
+        if b":" in line:
+            k, v = line.split(b":", 1)
+            headers[k.strip().lower().decode()] = v.strip().decode()
+    body = rest
+    # read remaining body
+    if headers.get("transfer-encoding", "").lower() == "chunked":
+        # simple chunked decoder
+        out = b""
+        tmp = rest
+        while True:
+            while b"\r\n" not in tmp:
+                chunk = sock.read(512)
+                if not chunk:
+                    return status, headers, out.decode("utf-8", "ignore")
+                tmp += chunk
+            size_line, tmp = tmp.split(b"\r\n", 1)
+            try:
+                size = int(size_line.split(b";", 1)[0], 16)
+            except Exception:
+                size = 0
+            if size == 0:
+                break
+            while len(tmp) < size + 2:
+                chunk = sock.read(512)
+                if not chunk:
+                    break
+                tmp += chunk
+            out += tmp[:size]
+            tmp = tmp[size + 2:]
+        body = out
+    else:
+        cl = headers.get("content-length")
+        if cl:
+            try:
+                need = int(cl)
+            except Exception:
+                need = None
+        else:
+            need = None
+        if need is not None:
+            while len(body) < need:
+                chunk = sock.read(512)
+                if not chunk:
+                    break
+                body += chunk
+            body = body[:need]
+        else:
+            # connection close / unknown length
+            while True:
+                chunk = sock.read(512)
+                if not chunk:
+                    break
+                body += chunk
+                if len(body) > 32768:
+                    break
     try:
-        status = r.status_code
-        txt = r.text
+        return status, headers, body.decode("utf-8", "ignore")
+    except Exception:
+        return status, headers, str(body)
+
+
+def raw_https_request(method, path, token, data=None, accept="application/json"):
+    if socket is None:
+        raise RuntimeError("no socket")
+    addr = socket.getaddrinfo(LICHESS_HOST, 443)[0][-1]
+    s = socket.socket()
+    try:
+        s.settimeout(15)
+        s.connect(addr)
+        if _ssl:
+            try:
+                s = _ssl.wrap_socket(s, server_hostname=LICHESS_HOST)
+            except TypeError:
+                s = _ssl.wrap_socket(s)
+        body = data.encode() if isinstance(data, str) else (data or b"")
+        req = "%s %s HTTP/1.0\r\nHost: %s\r\nAuthorization: Bearer %s\r\nAccept: %s\r\nUser-Agent: esp32-chess/1.0\r\n" % (
+            method, path, LICHESS_HOST, token, accept)
+        if body:
+            req += "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n" % len(body)
+        req += "Connection: close\r\n\r\n"
+        s.write(req.encode() + body)
+        status, headers, text = _read_http_response(s)
+        return status, text
     finally:
         try:
-            r.close()
+            s.close()
         except Exception:
             pass
+
+
+def api_post(token, path, data=None):
+    # Use raw HTTPS (urequests hangs on some MicroPython/ESP32-S3 builds).
+    status, txt = raw_https_request("POST", "/api" + path if not path.startswith("/api/") else path, token, data=data)
     if status < 200 or status >= 300:
         raise RuntimeError("HTTP %s: %s" % (status, txt[:120]))
     try:
@@ -185,19 +287,9 @@ def api_post(token, path, data=None):
     except Exception:
         return txt
 
+
 def api_get_json(token, path):
-    if requests is None:
-        raise RuntimeError("no requests module")
-    url = LICHESS_API + path
-    r = requests.get(url, headers=_headers(token))
-    try:
-        status = r.status_code
-        txt = r.text
-    finally:
-        try:
-            r.close()
-        except Exception:
-            pass
+    status, txt = raw_https_request("GET", "/api" + path if not path.startswith("/api/") else path, token, data=None)
     if status < 200 or status >= 300:
         raise RuntimeError("HTTP %s: %s" % (status, txt[:120]))
     return json.loads(txt)
