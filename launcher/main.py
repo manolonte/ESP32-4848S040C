@@ -22,6 +22,45 @@ SD_MOUNT = hw.SD_MOUNT
 BOARD_NAME = "Guition ESP32-4848S040C"
 MCU_NAME = "ESP32-S3 16MB/8MB PSRAM"
 
+# --- backlight (dim/off for battery saving) ----------------------------------
+_BL_PIN = 38  # common TFT backlight pin on Guition ESP32-4848S040C
+_bl = None
+_bl_on = True
+
+
+def bl_init():
+    global _bl
+    if _bl is not None:
+        return _bl
+    try:
+        from machine import PWM
+        _bl = PWM(Pin(_BL_PIN), freq=5000, duty_u16=65535)
+    except Exception:
+        _bl = None
+    return _bl
+
+
+def bl_set_brightness(level):
+    """level: 0..65535"""
+    global _bl_on
+    bl_init()
+    if _bl is None:
+        _bl_on = level > 0
+        return
+    try:
+        _bl.duty_u16(max(0, min(65535, int(level))))
+        _bl_on = level > 0
+    except Exception:
+        pass
+
+
+def bl_dim():
+    bl_set_brightness(0)
+
+
+def bl_wake():
+    bl_set_brightness(65535)
+
 # --- colors (RGB565) ---------------------------------------------------------
 rgb = hw.rgb
 BLACK = rgb(0, 0, 0)
@@ -171,14 +210,17 @@ def draw_main_screen(d, fb, ip_text):
         fb.text(str(value), 170, y, color)
         y += 28
 
-    # menu button
-    draw_button(fb, 140, 400, 200, 52, "OPEN MENU", BTN, BTN_BORDER, WHITE)
-    fb.text("Touch button to open /sd apps", 108, 370, GRAY)
+    # buttons
+    menu_btn = (40, 400, 190, 52)
+    dim_btn = (250, 400, 190, 52)
+    draw_button(fb, *menu_btn, "OPEN MENU", BTN, BTN_BORDER, WHITE)
+    draw_button(fb, *dim_btn, "DIM SCREEN", rgb(60, 60, 90), rgb(150, 150, 200), WHITE)
+    fb.text("Menu: open apps | Dim: screen off (touch to wake)", 40, 370, GRAY)
     d.show()
-    return (140, 400, 200, 52)
+    return menu_btn, dim_btn
 
 
-def draw_menu_screen(d, fb, programs, page=0, per_page=5):
+def draw_menu_screen(d, fb, programs, page=0, per_page=6):
     fb.fill(PANEL)
     center_text(fb, "APP MENU (/sd)", 20, WHITE)
     center_text(fb, "Select a Python app from SD card", 42, GRAY)
@@ -196,15 +238,24 @@ def draw_menu_screen(d, fb, programs, page=0, per_page=5):
         center_text(fb, "No .py apps found in /sd", 160, RED)
         center_text(fb, "Copy .py files to SD card", 186, GRAY)
     else:
-        y = 86
+        # Two-column layout
+        cols = 2
+        col_w = 210
+        col_gap = 20
+        x0 = 20
+        y0 = 86
+        bh = 74
+        row_gap = 14
         for i, app in enumerate(items):
             idx = start + i
-            bh = 52
-            by = y + i * (bh + 10)
-            label = app["desc"][:34] or app["name"]
-            draw_button(fb, 30, by, 420, bh, label, rgb(35, 50, 75), rgb(90, 140, 220), WHITE)
-            fb.text(app["name"][:20], 38, by + 38, GRAY)
-            btns.append((30, by, 420, bh, idx))
+            row = i // cols
+            col = i % cols
+            bx = x0 + col * (col_w + col_gap)
+            by = y0 + row * (bh + row_gap)
+            label = app["desc"][:20] or app["name"]
+            draw_button(fb, bx, by, col_w, bh, label, rgb(35, 50, 75), rgb(90, 140, 220), WHITE)
+            fb.text(app["name"][:18], bx + 6, by + 56, GRAY)
+            btns.append((bx, by, col_w, bh, idx))
 
     # navigation/buttons
     draw_button(fb, 30, 410, 120, 44, "BACK", rgb(60, 60, 70), GRAY, WHITE)
@@ -276,7 +327,7 @@ def run_program(d, fb, app):
 
 def menu_loop(d, fb):
     page = 0
-    per_page = 5
+    per_page = 6
     programs = list_sd_programs()
     while True:
         btns, total = draw_menu_screen(d, fb, programs, page=page, per_page=per_page)
@@ -319,12 +370,13 @@ def main():
 
     d = DPI()
     fb = d.fbuf
+    bl_init()
+    bl_wake()
     hw.touch_init()
     hw.mount_sd()
-    draw_main_screen(d, fb, ip_text)
+    menu_btn, dim_btn = draw_main_screen(d, fb, ip_text)
 
     while True:
-        menu_btn = (140, 400, 200, 52)
         p = hw.touch_wait(timeout_ms=500)
         if p is None:
             continue
@@ -338,7 +390,16 @@ def main():
             ip_now = hw.wifi_ip()
             if ip_now != "not connected":
                 ip_text = ip_now
-            draw_main_screen(d, fb, ip_text)
+            menu_btn, dim_btn = draw_main_screen(d, fb, ip_text)
+        elif in_rect(x, y, *dim_btn):
+            # Dim/off screen for battery saving; wake on next touch.
+            fb.fill(BLACK)
+            d.show()
+            bl_dim()
+            # wait for any touch to wake
+            hw.touch_wait(timeout_ms=None)
+            bl_wake()
+            menu_btn, dim_btn = draw_main_screen(d, fb, ip_text)
 
 
 try:
