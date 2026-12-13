@@ -42,6 +42,10 @@ try:
 except Exception:
     hw = None
 
+def log(msg):
+    # Debug logging disabled (file I/O on flash/SD can block on this board).
+    return
+
 try:
     import network
 except Exception:
@@ -248,33 +252,65 @@ def _read_http_response(sock):
         return status, headers, str(body)
 
 
-def raw_https_request(method, path, token, data=None, accept="application/json"):
+def _raw_https_request_once(method, path, token, data=None, accept="application/json"):
     if socket is None:
         raise RuntimeError("no socket")
     addr = socket.getaddrinfo(LICHESS_HOST, 443)[0][-1]
     s = socket.socket()
+    ss = None
     try:
-        s.settimeout(15)
+        try:
+            s.settimeout(8)
+        except Exception:
+            pass
         s.connect(addr)
-        if _ssl:
-            try:
-                s = _ssl.wrap_socket(s, server_hostname=LICHESS_HOST)
-            except TypeError:
-                s = _ssl.wrap_socket(s)
+        ss = _wrap_tls(s, LICHESS_HOST)
+        try:
+            ss.settimeout(8)
+        except Exception:
+            pass
         body = data.encode() if isinstance(data, str) else (data or b"")
         req = "%s %s HTTP/1.0\r\nHost: %s\r\nAuthorization: Bearer %s\r\nAccept: %s\r\nUser-Agent: esp32-chess/1.0\r\n" % (
             method, path, LICHESS_HOST, token, accept)
         if body:
             req += "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n" % len(body)
         req += "Connection: close\r\n\r\n"
-        s.write(req.encode() + body)
-        status, headers, text = _read_http_response(s)
+        ss.write(req.encode() + body)
+        status, headers, text = _read_http_response(ss)
         return status, text
     finally:
         try:
-            s.close()
+            if ss is not None:
+                ss.close()
         except Exception:
             pass
+        try:
+            if ss is not s:
+                s.close()
+        except Exception:
+            pass
+
+
+def raw_https_request(method, path, token, data=None, accept="application/json"):
+    log('http %s %s' % (method, path))
+    last = None
+    for attempt in range(2):
+        try:
+            status, text = _raw_https_request_once(method, path, token, data=data, accept=accept)
+            log('http status %s len=%s' % (status, len(text) if text else 0))
+            # retry on transient server/empty responses
+            if status in (0, 429, 500, 502, 503, 504) and attempt < 1:
+                last = RuntimeError("HTTP %s" % status)
+                time.sleep_ms(300)
+                continue
+            return status, text
+        except Exception as e:
+            last = e
+            log('http err %s' % e)
+            time.sleep_ms(300)
+    if last:
+        raise last
+    raise RuntimeError("http failed")
 
 
 def api_post(token, path, data=None):
@@ -294,19 +330,45 @@ def api_get_json(token, path):
         raise RuntimeError("HTTP %s: %s" % (status, txt[:120]))
     return json.loads(txt)
 
+def _wrap_tls(sock, server_hostname):
+    if not _ssl:
+        return sock
+    try:
+        ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_CLIENT)
+        try:
+            ctx.verify_mode = _ssl.CERT_NONE
+        except Exception:
+            pass
+        try:
+            ctx.check_hostname = False
+        except Exception:
+            pass
+        return ctx.wrap_socket(sock, server_hostname=server_hostname)
+    except Exception:
+        try:
+            return _ssl.wrap_socket(sock, server_hostname=server_hostname)
+        except TypeError:
+            return _ssl.wrap_socket(sock)
+
+
 def stream_game_lines(token, game_id):
     """Yield ndjson lines from board game stream. Simple generator using raw socket."""
+    log('open_stream %s' % game_id)
     if socket is None:
         raise RuntimeError("no socket")
     addr = socket.getaddrinfo(LICHESS_HOST, 443)[0][-1]
     s = socket.socket()
     try:
+        try:
+            s.settimeout(15)
+        except Exception:
+            pass
         s.connect(addr)
-        if _ssl:
-            try:
-                s = _ssl.wrap_socket(s, server_hostname=LICHESS_HOST)
-            except TypeError:
-                s = _ssl.wrap_socket(s)
+        s = _wrap_tls(s, LICHESS_HOST)
+        try:
+            s.settimeout(60)
+        except Exception:
+            pass
         req = (
             "GET /api/board/game/stream/%s HTTP/1.1\r\n"
             "Host: %s\r\n"
@@ -316,6 +378,7 @@ def stream_game_lines(token, game_id):
             "Connection: close\r\n\r\n"
         ) % (game_id, LICHESS_HOST, token)
         s.write(req.encode())
+        log('stream req sent')
         # read headers
         buf = b""
         while b"\r\n\r\n" not in buf:
@@ -344,7 +407,11 @@ def stream_game_lines(token, game_id):
                         yield json.loads(line.decode('utf-8'))
                     except Exception:
                         pass
-            chunk = s.read(512)
+            try:
+                chunk = s.read(512)
+            except OSError:
+                # read timeout on idle stream: keep waiting
+                continue
             if not chunk:
                 line = pending.strip()
                 if line:
@@ -372,11 +439,11 @@ def stream_events_once(token, timeout_s=15):
         except Exception:
             pass
         s.connect(addr)
-        if _ssl:
-            try:
-                s = _ssl.wrap_socket(s, server_hostname=LICHESS_HOST)
-            except TypeError:
-                s = _ssl.wrap_socket(s)
+        s = _wrap_tls(s, LICHESS_HOST)
+        try:
+            s.settimeout(timeout_s)
+        except Exception:
+            pass
         req = (
             "GET /api/stream/event HTTP/1.1\r\n"
             "Host: %s\r\n"
@@ -667,11 +734,37 @@ def screen_to_board(x, y, user_color='white'):
         return (7-dr) * 8 + (7-dc)
 
 # --- game logic --------------------------------------------------------------
-def get_account(token):
+def run_blocking_with_status(title, lines_prefix, fn):
+    """Run fn() in a thread while updating elapsed time. Returns (ok, result_or_exc)."""
+    state = {"done": False, "ok": False, "res": None}
+
+    def worker():
+        try:
+            state["res"] = fn()
+            state["ok"] = True
+        except Exception as e:
+            state["res"] = e
+        state["done"] = True
+
     try:
-        return api_get_json(token, "/account")
+        import _thread
+        _thread.start_new_thread(worker, ())
     except Exception:
-        return None
+        try:
+            return True, fn()
+        except Exception as e:
+            return False, e
+
+    t0 = time.ticks_ms()
+    while not state["done"]:
+        elapsed = time.ticks_diff(time.ticks_ms(), t0) // 1000
+        msg(title, lines_prefix + ["Elapsed: %ds" % elapsed, "If stuck >20s: press RST"], CYAN)
+        time.sleep_ms(400)
+    return state["ok"], state["res"]
+
+
+def get_account(token):
+    return api_get_json(token, "/account")
 
 def get_rating(acct, perf='rapid'):
     try:
@@ -861,11 +954,7 @@ def wait_opponent_move(token, game_id, moves_count, board, user_color, status, i
         except Exception:
             pass
         s.connect(addr)
-        if _ssl:
-            try:
-                s = _ssl.wrap_socket(s, server_hostname=LICHESS_HOST)
-            except TypeError:
-                s = _ssl.wrap_socket(s)
+        s = _wrap_tls(s, LICHESS_HOST)
         req = (
             "GET /api/board/game/stream/%s HTTP/1.1\r\n"
             "Host: %s\r\n"
@@ -1116,26 +1205,55 @@ def play_game(token, game_id, my_color, game_info):
             status = show_scores(player_name(white), player_name(black), player_rating(white), player_rating(black), rated)
 
 def main():
+    try:
+        try:
+            os.remove('/chess_debug.txt')
+        except Exception:
+            pass
+    except Exception:
+        pass
+    log('main start')
     gc.collect()
+    log('before touch_init')
     touch_init()
+    log('after touch_init')
     if not wifi_connected():
+        log('wifi not connected')
         msg("CHESS", ["WiFi not connected.", "Connect WiFi from launcher first.", "", "Touch to exit"], RED)
         wait_tap(timeout_ms=10000)
         return
 
     token = load_token()
+    log('token loaded %s' % (len(token) if token else None))
     if not token:
         msg("CHESS", ["No lichess token found.", "Put token in /lichess_token", "or /sd/lichess_token", "", "Touch to exit"], RED)
         wait_tap(timeout_ms=15000)
         return
 
-    msg("LICHESS", ["Connecting...", "Fetching account..."], CYAN)
-    acct = get_account(token)
+    acct = None
+    last_err = None
+    for attempt in range(1, 4):
+        log('before get_account')
+        ok, res = run_blocking_with_status(
+            "LICHESS",
+            ["Connecting...", "Fetching account...", "Attempt %d/3" % attempt],
+            lambda: get_account(token),
+        )
+        if ok and res:
+            acct = res
+            log('after get_account ok')
+            break
+        last_err = res
+        acct = None
+        log('after get_account err %s' % last_err)
+        msg("LICHESS", ["Connect failed.", str(last_err or 'no response')[:120], "Retrying..."], YELLOW)
+        time.sleep_ms(800)
     if not acct:
-        msg("LICHESS", ["Could not fetch account.", "Check token/WiFi.", "", "Touch to exit"], RED)
+        msg("LICHESS", ["Could not fetch account.", str(last_err or 'Check token/WiFi.')[:120], "", "Touch to exit"], RED)
         wait_tap(timeout_ms=15000)
         return
     uname = acct.get('username','?')
+    log('username %s' % uname)
     # show account
     fb.fill(BLACK)
     center_text("LICHESS", 20, CYAN)
@@ -1149,9 +1267,11 @@ def main():
     wait_tap(timeout_ms=10000)
 
     side = choose_side()
+    log('side=%s' % side)
     if side is None:
         return
     mode = choose_mode()
+    log('mode=%s' % str(mode))
     if mode is None:
         return
 
@@ -1172,13 +1292,17 @@ def main():
     game = None
     game_id = None
     if mode == 'ai':
-        try:
-            game = create_ai_game(token, level=ai_level, color=side)
-            game_id = game.get('id') or game.get('game',{}).get('id')
-        except Exception as e:
-            msg("ERROR", ["Failed to create AI game:", str(e)[:80], "", "Touch to exit"], RED)
+        ok, res = run_blocking_with_status(
+            "LICHESS",
+            ["Creating AI game...", "Level: %s" % ai_level, "Side: %s" % side],
+            lambda: create_ai_game(token, level=ai_level, color=side),
+        )
+        if not ok:
+            msg("ERROR", ["Failed to create AI game:", str(res)[:80], "", "Touch to exit"], RED)
             wait_tap(timeout_ms=15000)
             return
+        game = res
+        game_id = game.get('id') or game.get('game',{}).get('id')
     else:
         # human seek - use board seek and wait for event
         try:

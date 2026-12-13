@@ -81,8 +81,28 @@ def mount_sd():
             except Exception:
                 # fall through to recreate card object
                 pass
-        _sdcard = SDCard(slot=SD_SLOT, sck=Pin(SD_SCK), mosi=Pin(SD_MOSI),
-                         miso=Pin(SD_MISO), cs=Pin(SD_CS))
+
+        # Try APIs in order: old Pin-based, old int-based, new SPI.Bus API.
+        _sdcard = None
+        try:
+            _sdcard = SDCard(slot=SD_SLOT, sck=SD_SCK, mosi=SD_MOSI,
+                             miso=SD_MISO, cs=SD_CS)
+        except Exception:
+            try:
+                _sdcard = SDCard(slot=SD_SLOT, sck=Pin(SD_SCK), mosi=Pin(SD_MOSI),
+                                 miso=Pin(SD_MISO), cs=Pin(SD_CS))
+            except Exception:
+                _sdcard = None
+        if _sdcard is None:
+            # Newer MicroPython/lvgl_micropython SPI API.
+            try:
+                from machine import SPI
+                bus = SPI.Bus(host=2, sck=SD_SCK, mosi=SD_MOSI, miso=SD_MISO)
+                _sdcard = SDCard(spi_bus=bus, cs=SD_CS)
+            except Exception:
+                # Last resort: slot-only (board-default pins)
+                _sdcard = SDCard(slot=SD_SLOT)
+
         try:
             os.mkdir(SD_MOUNT)
         except Exception:
