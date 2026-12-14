@@ -158,6 +158,7 @@ def read_pydoc_line(path):
 
 
 def list_sd_programs():
+    """Discover runnable apps as directories under /sd containing main.py."""
     programs = []
     if not hw.sd_is_mounted():
         return programs
@@ -165,16 +166,28 @@ def list_sd_programs():
         for ent in os.ilistdir(SD_MOUNT):
             name = ent[0]
             typ = ent[1] if len(ent) > 1 else 0
-            if typ == 0x4000:
+            # directory entries may be 0x4000 or have type info; be permissive
+            is_dir = typ == 0x4000
+            if not is_dir:
+                # some ports may not report type; try stat
+                try:
+                    st = os.stat(SD_MOUNT + "/" + name)
+                    is_dir = (st[0] & 0x4000) != 0
+                except Exception:
+                    is_dir = False
+            if not is_dir:
                 continue
-            if not name.lower().endswith(".py"):
+            app_dir = SD_MOUNT + "/" + name
+            path = app_dir + "/main.py"
+            try:
+                os.stat(path)
+            except Exception:
                 continue
-            path = SD_MOUNT + "/" + name
             desc = read_pydoc_line(path) or name
-            programs.append({"name": name, "path": path, "desc": desc})
+            programs.append({"name": name, "path": path, "dir": app_dir, "desc": desc})
     except Exception:
         pass
-    # sort by filename
+    # sort by directory name
     programs.sort(key=lambda p: p["name"].lower())
     return programs
 
@@ -235,8 +248,8 @@ def draw_menu_screen(d, fb, programs, page=0, per_page=6):
         center_text(fb, "SD card not mounted", 160, RED)
         center_text(fb, "Insert card and reset", 186, GRAY)
     elif total == 0:
-        center_text(fb, "No .py apps found in /sd", 160, RED)
-        center_text(fb, "Copy .py files to SD card", 186, GRAY)
+        center_text(fb, "No apps found in /sd", 160, RED)
+        center_text(fb, "Copy app dirs with main.py to SD", 186, GRAY)
     else:
         # Two-column layout
         cols = 2
@@ -279,12 +292,24 @@ def show_message(d, fb, title, lines, color=WHITE):
 def run_program(d, fb, app):
     show_message(d, fb, "RUNNING APP", [app["name"], "", app.get("desc", ""), "", "Please wait..."], GREEN)
     path = app["path"]
+    app_dir = app.get("dir") or ""
+    old_cwd = None
     try:
+        try:
+            old_cwd = os.getcwd()
+        except Exception:
+            old_cwd = None
+        if app_dir:
+            try:
+                os.chdir(app_dir)
+            except Exception:
+                pass
         with open(path) as f:
             code = f.read()
         g = {
             "__name__": "__main__",
             "__file__": path,
+            "__app_dir__": app_dir,
             "d": d,
             "fb": fb,
             "DPI": DPI,
@@ -323,6 +348,12 @@ def run_program(d, fb, app):
         except Exception:
             pass
         return False, (err_name + ": " + err_msg)[:120]
+    finally:
+        try:
+            if old_cwd:
+                os.chdir(old_cwd)
+        except Exception:
+            pass
 
 
 def menu_loop(d, fb):

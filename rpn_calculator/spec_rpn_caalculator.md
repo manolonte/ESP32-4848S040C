@@ -4,6 +4,7 @@
 - Use object orientation
 - modularize for reusing and ease of maintenance
 - integrate with launcher
+- app lives in its own directory (`rpn_calculator/`) with `main.py` entrypoint
 
 ## Features
 - Implement a basic (but expandible) RPN calculator
