@@ -283,3 +283,33 @@ def touch_wait(timeout_ms=None, poll_ms=30):
         if timeout_ms is not None and time.ticks_diff(time.ticks_ms(), start) > timeout_ms:
             return None
         time.sleep_ms(poll_ms)
+
+
+def sync_ntp(host="pool.ntp.org", retries=3, tz_offset_hours=0):
+    """Sync RTC via NTP (UTC) when WiFi is connected.
+
+    Returns (ok, message). tz_offset_hours is only informational in message;
+    callers should apply TZ offset when displaying local time.
+    """
+    try:
+        import ntptime
+    except Exception:
+        return False, "ntptime not available"
+    if not wifi_is_connected():
+        return False, "WiFi not connected"
+    last = "error"
+    for _ in range(retries):
+        try:
+            try:
+                ntptime.host = host
+            except Exception:
+                pass
+            ntptime.settime()
+            return True, "NTP synced"
+        except Exception as e:
+            try:
+                last = str(e)
+            except Exception:
+                last = "sync error"
+            time.sleep(1)
+    return False, last
