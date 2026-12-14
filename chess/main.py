@@ -1,4 +1,5 @@
 """Lichess chess - play on Lichess from ESP32"""
+# color: #8C50D2
 # Chess client for Guition ESP32-4848S040C (480x480 ST7701)
 # Uses Lichess Board API. Requires WiFi connected and lichess_token file.
 # Touch: select piece then destination. Bottom buttons: resign/draw/takeback.

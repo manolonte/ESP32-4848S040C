@@ -117,44 +117,158 @@ def in_rect(x, y, rx, ry, rw, rh):
     return rx <= x < rx + rw and ry <= y < ry + rh
 
 
+def _parse_hex_color(s):
+    s = (s or "").strip().lower()
+    if s.startswith("#"):
+        s = s[1:]
+    if s.startswith("0x"):
+        s = s[2:]
+    if len(s) != 6:
+        return None
+    try:
+        r = int(s[0:2], 16)
+        g = int(s[2:4], 16)
+        b = int(s[4:6], 16)
+        return r, g, b
+    except Exception:
+        return None
+
+
+def _color_from_rgb(rgbv):
+    r, g, b = rgbv
+    bg = rgb(r, g, b)
+    # lighter border
+    border = rgb(min(255, r + 70), min(255, g + 70), min(255, b + 70))
+    return bg, border
+
+
+def app_colors(name, color_rgb=None):
+    # Prefer explicit per-app color (from pydoc/header metadata).
+    if color_rgb:
+        return _color_from_rgb(color_rgb)
+    # Fallback deterministic palette.
+    palette = [
+        (180, 60, 60), (60, 140, 70), (50, 90, 180), (170, 120, 30),
+        (130, 60, 160), (30, 150, 150), (170, 70, 120), (80, 110, 40),
+        (180, 90, 40), (40, 110, 170), (120, 50, 50), (60, 120, 110),
+    ]
+    h = 2166136261
+    for ch in str(name):
+        h ^= ord(ch)
+        h = (h * 16777619) & 0xFFFFFFFF
+    return _color_from_rgb(palette[h % len(palette)])
+
+
 def center_text(fb, text, y, color):
     x = max(0, (480 - len(text) * 8) // 2)
     fb.text(text, x, y, color)
 
 # --- SD app discovery --------------------------------------------------------
-def read_pydoc_line(path):
-    """Return first short description from .py file (docstring/comment)."""
+def read_app_meta(path):
+    """Return (desc, color_rgb) from app main.py header."""
+    desc = ""
+    color_rgb = None
     try:
         with open(path) as f:
-            line1 = f.readline()
-            if not line1:
-                return ""
-            l1 = line1.strip()
-            # triple-quoted one-liner
+            lines = []
+            for _ in range(8):
+                line = f.readline()
+                if not line:
+                    break
+                lines.append(line.rstrip("\n").rstrip("\r"))
+        # description
+        if lines:
+            l1 = lines[0].strip()
             for q in ('"""', "'''"):
                 if l1.startswith(q):
                     rest = l1[3:]
                     if rest.endswith(q) and len(rest) >= 3:
-                        return rest[:-3].strip()
-                    # read until closing quote
-                    parts = [rest]
-                    while True:
-                        line = f.readline()
-                        if not line:
-                            break
-                        s = line.rstrip("\n").rstrip("\r")
-                        if q in s:
-                            parts.append(s.split(q)[0])
-                            break
-                        parts.append(s.strip())
-                    return " ".join(p.strip() for p in parts if p.strip()).strip()
-            # comment line
-            if l1.startswith("#"):
-                return l1.lstrip("#").strip()
-            return l1[:60]
+                        desc = rest[:-3].strip()
+                    else:
+                        parts = [rest]
+                        for s in lines[1:]:
+                            ss = s.strip()
+                            if q in ss:
+                                parts.append(ss.split(q)[0])
+                                break
+                            parts.append(ss)
+                        desc = " ".join(p.strip() for p in parts if p.strip()).strip()
+                    break
+            if not desc:
+                if l1.startswith("#"):
+                    # allow "# Title" but skip "# color:"
+                    if not l1.lower().startswith("# color:"):
+                        desc = l1.lstrip("#").strip()
+                else:
+                    desc = l1[:60]
+        # color
+        for s in lines:
+            ls = s.strip().lower()
+            if ls.startswith("# color:") or ls.startswith("color:"):
+                val = s.split(":", 1)[1].strip()
+                # allow "# color: #rrggbb" or "color: rrggbb"
+                color_rgb = _parse_hex_color(val.split()[0])
+                if color_rgb:
+                    break
     except Exception:
-        return ""
-    return ""
+        pass
+    return desc, color_rgb
+
+
+def _rgb_to_hex(rgbv):
+    return "%02X%02X%02X" % (rgbv[0], rgbv[1], rgbv[2])
+
+
+def ensure_app_color(path, name, used_rgbs):
+    """Assign and persist a color in app main.py header if missing."""
+    palette = [
+        (230, 70, 70), (70, 170, 90), (70, 120, 230), (240, 170, 40),
+        (170, 80, 210), (40, 190, 190), (240, 120, 70), (140, 200, 60),
+        (230, 90, 160), (80, 160, 230), (190, 120, 60), (90, 210, 160),
+    ]
+    # pick first unused palette color; fallback by hash
+    chosen = None
+    for c in palette:
+        if c not in used_rgbs:
+            chosen = c
+            break
+    if chosen is None:
+        h = 2166136261
+        for ch in str(name):
+            h ^= ord(ch)
+            h = (h * 16777619) & 0xFFFFFFFF
+        chosen = palette[h % len(palette)]
+
+    try:
+        with open(path) as f:
+            content = f.read()
+        if "color:" in content.lower()[:400]:
+            return None
+        color_line = "# color: #%s" % _rgb_to_hex(chosen)
+        lines = content.split("\n")
+        insert_at = 1 if lines else 0
+        l0 = lines[0].strip() if lines else ""
+        for q in ('"""', "'''"):
+            if l0.startswith(q):
+                rest = l0[3:]
+                if rest.endswith(q) and len(rest) >= 3:
+                    insert_at = 1  # one-line docstring
+                else:
+                    # multiline docstring: insert after closing line
+                    insert_at = 1
+                    for i in range(1, min(len(lines), 20)):
+                        if q in lines[i]:
+                            insert_at = i + 1
+                            break
+                break
+        if l0.startswith("#") and not l0.lower().startswith("# color:"):
+            insert_at = 1
+        lines.insert(insert_at, color_line)
+        with open(path, "w") as f:
+            f.write("\n".join(lines))
+        return chosen
+    except Exception:
+        return None
 
 
 def list_sd_programs():
@@ -162,6 +276,7 @@ def list_sd_programs():
     programs = []
     if not hw.sd_is_mounted():
         return programs
+    used_rgbs = []
     try:
         for ent in os.ilistdir(SD_MOUNT):
             name = ent[0]
@@ -183,8 +298,16 @@ def list_sd_programs():
                 os.stat(path)
             except Exception:
                 continue
-            desc = read_pydoc_line(path) or name
-            programs.append({"name": name, "path": path, "dir": app_dir, "desc": desc})
+            desc, color_rgb = read_app_meta(path)
+            if not color_rgb:
+                assigned = ensure_app_color(path, name, used_rgbs)
+                if assigned:
+                    color_rgb = assigned
+                    # re-read desc in case format odd; keep old desc
+            if color_rgb:
+                used_rgbs.append(color_rgb)
+            desc = desc or name
+            programs.append({"name": name, "path": path, "dir": app_dir, "desc": desc, "color": color_rgb})
     except Exception:
         pass
     # sort by directory name
@@ -266,7 +389,8 @@ def draw_menu_screen(d, fb, programs, page=0, per_page=6):
             bx = x0 + col * (col_w + col_gap)
             by = y0 + row * (bh + row_gap)
             label = app["desc"][:20] or app["name"]
-            draw_button(fb, bx, by, col_w, bh, label, rgb(35, 50, 75), rgb(90, 140, 220), WHITE)
+            bg, border = app_colors(app.get("name") or label, app.get("color"))
+            draw_button(fb, bx, by, col_w, bh, label, bg, border, WHITE)
             fb.text(app["name"][:18], bx + 6, by + 56, GRAY)
             btns.append((bx, by, col_w, bh, idx))
 

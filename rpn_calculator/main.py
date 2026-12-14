@@ -1,4 +1,5 @@
 """RPN calculator - touch RPN calculator with numeric/alpha keyboards"""
+# color: #46AA5A
 # RPN Calculator for Guition ESP32-4848S040C (480x480 ST7701)
 # Run from launcher (provides d, fb, hw) or standalone.
 # Touch UI: upper stack/input display, lower keyboard.

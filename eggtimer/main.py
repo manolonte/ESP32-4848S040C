@@ -1,4 +1,5 @@
 """Egg timer - kitchen timer with presets and alarm"""
+# color: #F0AA28
 # Egg timer / kitchen timer for Guition ESP32-4848S040C
 # Integrated with launcher (uses d/fb/hw globals when available).
 

@@ -1,4 +1,5 @@
 """NTP clock - big real-time clock (NTP sync)"""
+# color: #96C83C
 # Big clock for Guition ESP32-4848S040C (480x480 ST7701)
 # Syncs time via NTP (requires WiFi already connected by launcher).
 # Touch screen to exit back to launcher.

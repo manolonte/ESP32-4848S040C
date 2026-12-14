@@ -1,4 +1,5 @@
 """Beep test - beep speaker every 1s until screen touch"""
+# color: #F07846
 # Simple beep test for Guition ESP32-4848S040C (NS4168 I2S speaker variant).
 # Beeps every 1 second until the screen is touched.
 

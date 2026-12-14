@@ -1,4 +1,5 @@
 """Hello World demo - shows a greeting"""
+# color: #E65A78
 import time
 
 # When launched by launcher, d and fb are provided in globals.

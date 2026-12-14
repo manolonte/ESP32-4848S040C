@@ -1,4 +1,5 @@
 """Weather - current weather and forecast"""
+# color: #3C8CE6
 # Weather app for Guition ESP32-4848S040C (480x480 ST7701)
 # Uses OpenWeatherMap (HTTP) and shows current + next-hours forecast.
 

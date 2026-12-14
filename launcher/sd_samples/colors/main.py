@@ -1,4 +1,5 @@
 """Color bars demo - shows RGB colors"""
+# color: #28BEBE
 import time
 
 try:

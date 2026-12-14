@@ -13,6 +13,7 @@
 - Each app directory must contain a `main.py` entrypoint
 - The app `main.py` should contain a short pydoc line at the beginning with the description to be shown in the menu
 - The launcher discovers app directories in `/sd`, reads each app's `main.py` pydoc for the menu label, and executes that `main.py` when selected
+- Each app menu button uses a different color per app. The color is stored in the app `main.py` header (for example `# color: #E64646`) to make it permanent. If an app has no color yet, the launcher assigns one and writes it to the app header.
 - When app execution finishes, the menu should be displayed again
 
 ### Plan
