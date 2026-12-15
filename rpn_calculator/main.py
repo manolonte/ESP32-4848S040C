@@ -43,6 +43,7 @@ BTN_ENTER = rgb(40, 120, 70)
 BTN_BORDER = rgb(100, 120, 150)
 RED = rgb(255, 90, 90)
 ORANGE = rgb(255, 180, 60)
+TEXT_SCALE = 3
 
 
 class RPNEngine:
@@ -214,6 +215,28 @@ class RPNEngine:
             self.error = "unknown: %s" % tok
 
 
+def draw_text(text, x, y, color, scale=1):
+    if scale == 1:
+        fb.text(str(text), x, y, color)
+        return
+    try:
+        import framebuf
+    except Exception:
+        fb.text(str(text), x, y, color)
+        return
+    buf = bytearray(8 * 8 * 2)
+    tmp = framebuf.FrameBuffer(buf, 8, 8, framebuf.RGB565)
+    cx = x
+    for ch in str(text):
+        tmp.fill(0)
+        tmp.text(ch, 0, 0, color)
+        for yy in range(8):
+            for xx in range(8):
+                if tmp.pixel(xx, yy) != 0:
+                    fb.fill_rect(cx + xx * scale, y + yy * scale, scale, scale, color)
+        cx += 8 * scale
+
+
 def fmt_num(v):
     try:
         if isinstance(v, int):
@@ -244,9 +267,15 @@ class Button:
         fb.fill_rect(self.x, self.y, self.w, self.h, self.bg)
         fb.rect(self.x, self.y, self.w, self.h, BTN_BORDER)
         text = self.label
-        tx = self.x + max(2, (self.w - len(text) * 8) // 2)
-        ty = self.y + max(2, (self.h - 8) // 2)
-        fb.text(text, tx, ty, self.fg)
+        scale = TEXT_SCALE
+        # Pick largest scale that fits (down to 1)
+        while scale > 1 and (len(text) * 8 * scale > self.w - 2 or 8 * scale > self.h - 2):
+            scale -= 1
+        text_w = len(text) * 8 * scale
+        text_h = 8 * scale
+        tx = self.x + max(2, (self.w - text_w) // 2)
+        ty = self.y + max(2, (self.h - text_h) // 2)
+        draw_text(text, tx, ty, self.fg, scale=scale)
 
 
 class CalculatorApp:
@@ -336,16 +365,18 @@ class CalculatorApp:
         self.buttons.append(Button(420, y, 54, h, "EXIT", "exit", bg=rgb(80, 40, 40)))
 
     def draw_display(self):
+        s = max(1, min(TEXT_SCALE, 3))  # clamp display scale to keep layout usable
         fb.fill_rect(0, 0, 480, 226, PANEL)
         fb.rect(4, 4, 472, 218, CYAN)
-        fb.text("RPN CALCULATOR", 10, 10, CYAN)
-        mode_label = "NUM" if self.mode == "num" else "ALPHA"
-        fb.text("MODE:" + mode_label, 390, 10, YELLOW)
+        draw_text("RPN CALCULATOR", 10, 8, CYAN, scale=s)
+        mode_label = "MODE:" + ("NUM" if self.mode == "num" else "ALPHA")
+        mode_x = 470 - len(mode_label) * 8 * s
+        draw_text(mode_label, mode_x, 8, YELLOW, scale=s)
 
-        # show stack (last 8) + input line
+        # show stack (last entries) + input line
         lines = []
         stack = self.engine.stack
-        show_n = 8
+        show_n = 7
         start = max(0, len(stack) - show_n)
         for i in range(start, len(stack)):
             lines.append(("%d:" % (i + 1), fmt_num(stack[i]), WHITE))
@@ -357,16 +388,21 @@ class CalculatorApp:
             inp = self.engine.input if self.engine.input else "_"
             lines.append(("in:", inp, GREEN))
 
-        # keep last 10 lines
-        lines = lines[-10:]
-        y = 30
+        # keep last lines that fit
+        line_h = 8 * s + 4
+        max_lines = max(1, (204 - 34) // line_h)
+        lines = lines[-max_lines:]
+        y = 34
+        label_w = 5 * 8 * s
+        value_x = 12 + label_w
+        max_chars = max(6, (468 - value_x) // (8 * s))
         for label, value, color in lines:
-            fb.fill_rect(10, y, 460, 18, PANEL)
-            fb.text(label, 12, y + 2, GRAY)
-            fb.text(str(value)[:46], 60, y + 2, color)
-            y += 18
+            fb.fill_rect(10, y, 460, line_h, PANEL)
+            draw_text(label, 12, y + 2, GRAY, scale=s)
+            draw_text(str(value)[:max_chars], value_x, y + 2, color, scale=s)
+            y += line_h
 
-        # error / help
+        # error / help (keep scale 1 to fit long messages)
         if self.engine.error:
             fb.fill_rect(10, 204, 460, 16, PANEL)
             fb.text(("ERR: " + self.engine.error)[:56], 12, 206, RED)

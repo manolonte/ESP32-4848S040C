@@ -220,6 +220,14 @@ class AlarmPlayer:
             if not ok:
                 self._play_generated(should_stop=should_stop)
 
+    def play_preview(self, should_stop=None):
+        """Play one pass of the selected alarm as a preview/sample."""
+        if should_stop and should_stop():
+            return
+        ok = self._play_wav_once(should_stop=should_stop)
+        if not ok:
+            self._play_generated(should_stop=should_stop)
+
     def deinit(self):
         if self.i2s is not None:
             try:
@@ -489,6 +497,15 @@ class EggTimerApp:
             self.reset()
         elif action == "next_alarm":
             self.next_alarm()
+            # Show selected alarm name, then play a short preview sample.
+            self.draw()
+            if hw:
+                while hw.touch_read() is not None:
+                    time.sleep_ms(20)
+            self.alarm.play_preview(should_stop=lambda: hw.touch_read() is not None if hw else False)
+            if hw:
+                while hw.touch_read() is not None:
+                    time.sleep_ms(20)
         elif isinstance(action, tuple) and action[0] == "preset":
             self.set_minutes(action[1])
         self.draw()

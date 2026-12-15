@@ -716,7 +716,7 @@ class WeatherApp:
                 fb.text(label, right_x + 4, y + 6, YELLOW)
                 draw_weather_icon(right_x + 40, y - 2, kind, scale=1)
                 fb.text(trng[:8], right_x + 84, y + 6, WHITE)
-                fb.text(short_weather(desc, main)[:10], right_x + 150, y + 6, GRAY)
+                fb.text(short_weather(desc, main)[:7], right_x + 150, y + 6, GRAY)
                 y += 32
 
         # buttons / hint
