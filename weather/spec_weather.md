@@ -12,4 +12,5 @@
 - location can be selected in the app (preset cities: Madrid, Tomares, Granada, Chiclana de la Frontera); last selected location is remembered in `weather.cfg`
 - location can also be configured manually in `weather.cfg` (e.g. `q=Madrid,ES` or `lat=...&lon=...`); defaults to Madrid
 - app syncs NTP time (shared `hw.sync_ntp()`) so update/forecast times are correct
+- show a real-time NTP-synced clock (HH:MM:SS) in the upper-right corner of the current-weather card (beside the temperature), updated every second
 - weather info refreshes automatically every 5 minutes (and can also be refreshed manually)

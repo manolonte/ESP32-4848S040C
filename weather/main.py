@@ -548,6 +548,27 @@ class WeatherApp:
         self.tz_offset = tz
         return tz
 
+    def _local_now(self):
+        try:
+            return time.localtime(int(time.time()) + int(self.tz_offset or 0))
+        except Exception:
+            return None
+
+    def _time_str(self):
+        tm = self._local_now()
+        if not tm:
+            return "--:--:--"
+        return "%02d:%02d:%02d" % (tm[3], tm[4], tm[5])
+
+    def _draw_clock(self, do_show=False):
+        # Real-time NTP-synced clock in right upper corner of top card (beside temperature).
+        x, y, w, h = 330, 38, 136, 34
+        fb.fill_rect(x, y, w, h, DARK)
+        fb.text("TIME", x + 48, y, GRAY)
+        draw_big(x + 4, y + 12, self._time_str(), 2, GREEN, DARK)
+        if do_show:
+            d.show()
+
     def fetch(self):
         if not self.key:
             self.error = "Missing .openweathermap_key"
@@ -596,6 +617,7 @@ class WeatherApp:
         # top card
         fb.fill_rect(10, 30, 460, 170, DARK)
         fb.rect(10, 30, 460, 170, BLUE)
+        self._draw_clock()
 
         if self.error and not self.current:
             center_text("Weather error", 70, RED, scale=2)
@@ -752,9 +774,12 @@ class WeatherApp:
                 self.draw()
                 last_fetch_ms = time.ticks_ms()
                 continue
-            p = wait_tap(timeout_ms=min(60000, remaining))
+            p = wait_tap(timeout_ms=1000)
             if p is None:
-                # timeout: loop will refresh when interval elapsed
+                # Update real-time clock every second (no full redraw).
+                if not hw:
+                    time.sleep_ms(1000)
+                self._draw_clock(do_show=True)
                 continue
             x, y = p
             # refresh
