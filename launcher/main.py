@@ -327,8 +327,39 @@ def draw_main_screen(d, fb, ip_text):
     flash_total, flash_free = fs_info("/")
     sd_total, sd_free = fs_info(SD_MOUNT) if hw.sd_is_mounted() else (None, None)
 
+    # MicroPython / ESP-IDF versions
+    mpy_ver = "?"
+    idf_ver = "?"
+    try:
+        u = os.uname()
+        mpy_ver = getattr(u, "release", "") or getattr(u, "version", "") or "?"
+        ver = getattr(u, "version", "") or ""
+        # Try to extract ESP-IDF version if present
+        if "ESP-IDF" in ver:
+            part = ver.split("ESP-IDF", 1)[1].strip()
+            idf_ver = part.split()[0] if part else ver
+        elif "v" in ver and "idf" in ver.lower():
+            idf_ver = ver
+        else:
+            # On some builds version contains MPY build; keep a compact fallback
+            # Check sys.implementation if available
+            try:
+                vi = sys.implementation.version
+                mpy_ver = "%d.%d.%d" % (vi[0], vi[1], vi[2])
+            except Exception:
+                pass
+            idf_ver = ver or "?"
+    except Exception:
+        pass
+    if len(mpy_ver) > 24:
+        mpy_ver = mpy_ver[:24]
+    if len(idf_ver) > 24:
+        idf_ver = idf_ver[:24]
+
     lines = [
         ("Board:", MCU_NAME, YELLOW),
+        ("MPY:", mpy_ver, GREEN),
+        ("IDF:", idf_ver, GREEN),
         ("IP:", ip_text or "unknown", CYAN),
         ("WiFi:", ("connected" if hw.wifi_is_connected() else "not connected"), WHITE),
         ("Mem free:", fmt_bytes(gc_free), GREEN),
@@ -340,11 +371,11 @@ def draw_main_screen(d, fb, ip_text):
         ("SD size:", (fmt_bytes(sd_total) if sd_total is not None else "n/a"), ORANGE),
     ]
 
-    y = 92
+    y = 90
     for label, value, color in lines:
         fb.text(label, 36, y, GRAY)
         fb.text(str(value), 170, y, color)
-        y += 28
+        y += 24
 
     # buttons
     menu_btn = (40, 400, 190, 52)

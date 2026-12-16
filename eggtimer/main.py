@@ -296,7 +296,7 @@ def draw_clock_text(fb, x, y, text, digit_w, digit_h, thickness, color, bg=BLACK
 
 
 class EggTimerApp:
-    PRESETS_MIN = [2, 3, 4.5, 10, 15, 20, 30, 60]
+    PRESETS_MIN = [1.5, 2, 3, 4.5, 10, 15, 20, 30, 60]
     CONFIG_PATH = 'eggtimer.cfg'
 
     def __init__(self):
@@ -433,14 +433,20 @@ class EggTimerApp:
 
     def build_buttons(self):
         self.buttons = []
-        # preset buttons (2 rows x 4 cols)
-        labels = ["2 min", "3 min", "4.5 min", "10 min", "15 min", "20 min", "30 min", "60 min"]
-        values = [2, 3, 4.5, 10, 15, 20, 30, 60]
-        x0, y0 = 14, 250
-        w, h, gapx, gapy = 106, 48, 8, 8
+        # preset buttons (2 rows x 5 cols)
+        labels = []
+        for v in self.PRESETS_MIN:
+            if float(v) == int(v):
+                labels.append("%d min" % int(v))
+            else:
+                labels.append(("%g min" % v))
+        values = list(self.PRESETS_MIN)
+        x0, y0 = 10, 250
+        cols = 5
+        w, h, gapx, gapy = 86, 48, 6, 8
         for i, (lab, val) in enumerate(zip(labels, values)):
-            r = i // 4
-            c = i % 4
+            r = i // cols
+            c = i % cols
             x = x0 + c * (w + gapx)
             y = y0 + r * (h + gapy)
             self.buttons.append(Button(x, y, w, h, lab, ("preset", val), bg=BTN))
